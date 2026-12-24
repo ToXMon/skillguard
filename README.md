@@ -24,9 +24,8 @@ Reports are keyed by a SHA-256 hash of the scanned representation. Share links i
 ## Docker and Akash
 
 ```sh
-docker build --build-arg SKILLGUARD_PUBLIC_URL=https://YOUR_DOMAIN -t ghcr.io/YOUR_OWNER/skillguard:0.1.0 .
-docker run --rm -p 8080:8080 ghcr.io/YOUR_OWNER/skillguard:0.1.0
-docker push ghcr.io/YOUR_OWNER/skillguard:0.1.0
+docker build --build-arg SKILLGUARD_PUBLIC_URL=https://YOUR_DOMAIN -t ghcr.io/toxmon/skillguard:latest .
+docker run --rm -p 8080:8080 ghcr.io/toxmon/skillguard:latest
 ```
 
-Set the image in [deploy/deploy.yaml](deploy/deploy.yaml) to the published public tag, then deploy with `akt deploy deploy/deploy.yaml`. Point a Cloudflare-managed hostname at the resulting provider and configure TLS there. The deployment needs a funded Akash account. The service runs as an unprivileged user and listens on port 8080.
+Pushes to `main` build and publish `ghcr.io/toxmon/skillguard` (`latest` and `sha-<short>`) through [`.github/workflows/docker-publish.yml`](.github/workflows/docker-publish.yml). The [Akash SDL](deploy/deploy.yaml) points at that image. Step-by-step `provider-services` CLI commands, including how to handle the private GHCR package, are in [deploy/AKASH.md](deploy/AKASH.md). Point a Cloudflare-managed hostname at the resulting provider and configure TLS there. The deployment needs a funded Akash account. The service runs as an unprivileged user and listens on port 8080.
