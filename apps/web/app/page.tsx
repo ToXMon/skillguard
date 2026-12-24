@@ -1,0 +1,263 @@
+'use client'
+
+import { useEffect, useRef, useState, type DragEvent } from 'react'
+import type { Finding, Report, SkillFile } from '@skillguard/core'
+import { MAX_FILE_BYTES } from '@skillguard/core/limits'
+import { droppedFiles, readPicked } from '../lib/local-files'
+import { readReportLink, reportLink } from '../lib/permalink'
+import { sourceFrom } from '../lib/source'
+
+type Entry = { path: string; findings: Finding[] }
+type Event =
+  | { type: 'status'; message: string }
+  | { type: 'error'; message: string }
+  | { type: 'skills'; skills: string[] }
+  | { type: 'file'; skill: string; path: string; findings: Finding[] }
+  | { type: 'unavailable'; skill: string; message: string }
+  | { type: 'report'; skill: string; report: Report }
+const local = 'Local files'
+const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
+const skillPath = /(^|\/)SKILL\.md$/i
+
+export default function Home() {
+  const [value, setValue] = useState('')
+  const [entries, setEntries] = useState<Record<string, Entry[]>>({})
+  const [reports, setReports] = useState<Record<string, Report>>({})
+  const [errors, setErrors] = useState<Record<string, string>>({})
+  const [skills, setSkills] = useState<string[]>([])
+  const [selected, setSelected] = useState(local)
+  const [status, setStatus] = useState('')
+  const [error, setError] = useState('')
+  const [busy, setBusy] = useState(false)
+  const [drag, setDrag] = useState(false)
+  const [copy, setCopy] = useState('')
+  const [shared, setShared] = useState(false)
+  const input = useRef<HTMLTextAreaElement>(null)
+  const filePicker = useRef<HTMLInputElement>(null)
+  const folderPicker = useRef<HTMLInputElement>(null)
+  const request = useRef<AbortController | null>(null)
+  const sequence = useRef(0)
+  const depth = useRef(0)
+  const report = reports[selected]
+  const log = entries[selected] ?? []
+  const git = sourceFrom(value)
+
+  useEffect(() => {
+    folderPicker.current?.setAttribute('webkitdirectory', '')
+    function loadLink() {
+      if (!location.hash.startsWith('#report/')) return
+      const decoded = readReportLink(location.hash)
+      if (!decoded) { setError('This report link is incomplete or invalid. You can start a new scan below.'); return }
+      setReports({ 'Shared report': decoded })
+      setSelected('Shared report')
+      setShared(true)
+    }
+    loadLink()
+    window.addEventListener('hashchange', loadLink)
+    if (!location.hash && matchMedia('(pointer: fine)').matches) input.current?.focus({ preventScroll: true })
+    return () => { window.removeEventListener('hashchange', loadLink); request.current?.abort(); sequence.current++ }
+  }, [])
+
+  function begin(message: string) {
+    request.current?.abort()
+    request.current = null
+    const id = ++sequence.current
+    setEntries({}); setReports({}); setErrors({}); setSkills([]); setSelected(local)
+    setStatus(message); setError(''); setCopy(''); setBusy(true); setShared(false)
+    if (location.hash) history.replaceState(null, '', location.pathname + location.search)
+    return id
+  }
+  function record(skill: string, entry: Entry) {
+    setEntries(previous => ({ ...previous, [skill]: [...(previous[skill] ?? []), entry] }))
+  }
+  async function runLocal(produce: () => Promise<{ files: SkillFile[]; notes: string[] }>) {
+    const id = begin('Reading local input')
+    try {
+      const [{ checkVersions, makeReport, scanFile }, { files, notes }] = await Promise.all([
+        import('@skillguard/core'), produce(),
+      ])
+      const manifests = files.filter(file => skillPath.test(file.path))
+      const findings: Finding[] = []
+      const ordered = [...manifests, ...files.filter(file => !skillPath.test(file.path))]
+      for (const [index, file] of ordered.entries()) {
+        if (id !== sequence.current) return
+        const scope = manifests.filter(item => file.path.startsWith(item.path.slice(0, item.path.lastIndexOf('/') + 1)))
+          .sort((a, b) => b.path.length - a.path.length)[0]
+        const matches = scanFile(file, scope)
+        findings.push(...matches)
+        record(local, { path: file.path, findings: matches })
+        if (index % 8 === 0) await tick()
+      }
+      findings.push(...checkVersions(files))
+      const result = await makeReport(files, findings, notes)
+      if (id === sequence.current) setReports({ [local]: result })
+    } catch (reason) {
+      if (id === sequence.current) setError(reason instanceof Error ? reason.message : 'Could not read these files.')
+    } finally {
+      if (id === sequence.current) setBusy(false)
+    }
+  }
+  function scanText(text: string) {
+    if (!text.trim()) return
+    if (sourceFrom(text)) { void runGit(text); return }
+    if (/^(?:https?:\/\/|www\.)\S+$/i.test(text.trim())) {
+      setError('Only public GitHub links can be fetched. Paste the skill text or choose its files.')
+      return
+    }
+    void runLocal(async () => {
+      if (new TextEncoder().encode(text).length > MAX_FILE_BYTES) throw new Error('Pasted text exceeds 256 KB. Choose smaller files to scan.')
+      return { files: [{ path: 'SKILL.md', text }], notes: [] }
+    })
+  }
+  async function runGit(text: string) {
+    const id = begin('Connecting to GitHub')
+    const abort = new AbortController()
+    request.current = abort
+    try {
+      const response = await fetch('/api/scan?source=' + encodeURIComponent(text.trim()), { signal: abort.signal })
+      if (!response.ok) throw new Error((await response.json()).error)
+      if (!response.body) throw new Error('GitHub scan returned no data.')
+      const reader = response.body.getReader()
+      const decoder = new TextDecoder()
+      let buffer = ''
+      while (true) {
+        const { value: chunk, done } = await reader.read()
+        if (done || id !== sequence.current) break
+        buffer += decoder.decode(chunk, { stream: true })
+        const rows = buffer.split('\n')
+        buffer = rows.pop() ?? ''
+        for (const row of rows) {
+          if (!row) continue
+          const event = JSON.parse(row) as Event
+          if (event.type === 'error') throw new Error(event.message)
+          if (event.type === 'status') setStatus(event.message)
+          if (event.type === 'skills') { setSkills(event.skills); setSelected(event.skills[0]) }
+          if (event.type === 'file') record(event.skill, event)
+          if (event.type === 'unavailable') setErrors(previous => ({ ...previous, [event.skill]: event.message }))
+          if (event.type === 'report') setReports(previous => ({ ...previous, [event.skill]: event.report }))
+        }
+      }
+    } catch (reason) {
+      if (id === sequence.current) setError(reason instanceof Error ? reason.message : 'Could not scan that GitHub link.')
+    } finally {
+      if (id === sequence.current) setBusy(false)
+    }
+  }
+  function drop(event: DragEvent) {
+    event.preventDefault()
+    depth.current = 0
+    setDrag(false)
+    if (!event.dataTransfer.files.length && ![...event.dataTransfer.items].some(item => item.kind === 'file')) return
+    const picked = droppedFiles(event.dataTransfer)
+    void runLocal(async () => readPicked(await picked))
+  }
+  async function share(result: Report) {
+    try {
+      const link = reportLink(result)
+      await navigator.clipboard.writeText(link)
+      setCopy('Report link copied.')
+    } catch {
+      setCopy('Copy the report link below.')
+    }
+  }
+  return <div className="shell"
+    onDragOver={event => { if (event.dataTransfer.types.includes('Files')) event.preventDefault() }}
+    onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); depth.current++; setDrag(true) } }}
+    onDragLeave={() => { depth.current = Math.max(0, depth.current - 1); if (!depth.current) setDrag(false) }}
+    onDrop={drop}>
+    <header className="masthead"><a className="brand" href="/" aria-label="SkillGuard home"><span aria-hidden="true" className="brand-mark">⌘</span>SkillGuard</a><span className="mast-note">Agent skill scanner</span></header>
+    <main id="content">
+      {shared && report && <ReportCard report={report} share={share} copy={copy} />}
+      <section className="hero" aria-labelledby="hero-title">
+        <h1 id="hero-title">Scan an agent skill<span>.</span></h1>
+        <p className="intro">See what a third-party skill can touch before you install it.</p>
+        <div className="input-card">
+          <label htmlFor="scan-input" className="input-label"><span aria-hidden="true">›_</span> Scan input</label>
+          <textarea id="scan-input" ref={input} value={value} spellCheck={false}
+            placeholder="Paste skill text or a GitHub link…"
+            onChange={event => setValue(event.target.value)}
+            onPaste={event => {
+              const text = event.clipboardData.getData('text')
+              if (text.trim()) { event.preventDefault(); setValue(text); scanText(text) }
+            }}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.nativeEvent.isComposing && (event.ctrlKey || event.metaKey || git)) {
+                event.preventDefault(); scanText(value)
+              }
+            }} />
+          <div className="input-actions">
+            <div className="pick-actions">
+              <button type="button" onClick={() => filePicker.current?.click()}>Choose files</button>
+              <button type="button" onClick={() => folderPicker.current?.click()}>Choose folder</button>
+            </div>
+            {value.trim() ? <button type="button" className="scan-action" onClick={() => scanText(value)}>{git ? 'Fetch GitHub skill' : 'Scan text'} <span aria-hidden="true">↗</span></button>
+              : <span className="drop-note">Drop files, folders, or ZIPs anywhere</span>}
+          </div>
+          <input hidden type="file" multiple ref={filePicker} onChange={event => {
+            const picked = [...(event.target.files ?? [])].map(file => ({ file, path: file.name }))
+            event.target.value = ''
+            if (picked.length) void runLocal(() => readPicked(picked))
+          }} />
+          <input hidden type="file" multiple ref={folderPicker} onChange={event => {
+            const picked = [...(event.target.files ?? [])].map(file => ({ file, path: file.webkitRelativePath || file.name }))
+            event.target.value = ''
+            if (picked.length) void runLocal(() => readPicked(picked))
+          }} />
+        </div>
+        <div className="scan-meta"><span><i aria-hidden="true" /> Paste and file scans stay on this device</span><span>9 rules · 10 skills benchmarked</span></div>
+      </section>
+      {(busy || log.length > 0 || error || skills.length > 0 || (!shared && report)) && <section className="results" aria-label="Scan results">
+        {skills.length > 1 && <div className="skill-list" role="group" aria-label="Skills found">
+          {skills.map(skill => <button key={skill} aria-pressed={selected === skill} onClick={() => { setSelected(skill); setCopy('') }}>{skill}</button>)}
+        </div>}
+        {(error || errors[selected]) && <div className="scan-error" role="alert"><p>{error || errors[selected]}</p><button onClick={() => filePicker.current?.click()}>Choose local files</button></div>}
+        {report && !shared && <ReportCard report={report} share={share} copy={copy} />}
+        {(busy || log.length > 0) && <details className="log" open={busy || !report}>
+          <summary>Scan log {log.length > 0 && <span>{log.length} files</span>}</summary>
+          <div className="log-lines" role="log" aria-label="Live scan">
+            {busy && <div className="log-row"><span>›</span>{status}</div>}
+            {log.map(({ path, findings }, index) => <div key={path + index}>
+              <div className="log-row"><span>{findings.length ? String(findings.length).padStart(2, '0') : '✓'}</span><span>{path}</span></div>
+              {findings.map((finding, matchIndex) => <div className="log-evidence" key={matchIndex}>
+                <span>{finding.id}{finding.line ? ':' + finding.line : ''}</span> {finding.evidence}
+              </div>)}
+            </div>)}
+          </div>
+        </details>}
+      </section>}
+    </main>
+    <footer><span>SkillGuard</span><span>Rule-based scan · Review findings before installing</span></footer>
+    {drag && <div className="drop-overlay" aria-hidden="true"><strong>Drop to scan</strong><span>Files stay on this device</span></div>}
+  </div>
+}
+function ReportCard({ report, share, copy }: { report: Report; share: (report: Report) => void; copy: string }) {
+  const descriptions = {
+    BENIGN: 'No rules fired in the scanned files.',
+    CAUTION: 'Review the warnings before installing.',
+    AVOID: 'Resolve the flagged behavior before installing.',
+  }
+  return <div className="report">
+    <div className={`clearance verdict-${report.verdict.toLowerCase()}`}>
+      <div className="report-label">Scan verdict</div>
+      <div className="verdict-line"><h2>{report.verdict}</h2><span>{report.files} scanned · {report.findings.length} findings</span></div>
+      <p>{descriptions[report.verdict]}</p>
+      <div className="hash">SHA-256 <code>{report.hash}</code></div>
+      <div className="share-row"><button onClick={() => share(report)}>Copy report link <span aria-hidden="true">↗</span></button><span>Shared links include matched excerpts.</span></div>
+      <span className="copy-status" role="status">{copy}</span>
+      {copy.startsWith('Copy the') && <input readOnly aria-label="Report link" value={reportLink(report)} onFocus={event => event.target.select()} />}
+    </div>
+    {report.notes.length > 0 && <ul className="report-notes">{report.notes.map(note => <li key={note}>{note}</li>)}</ul>}
+    {(['FAIL', 'WARN'] as const).map(severity => {
+      const findings = report.findings.filter(finding => finding.severity === severity)
+      return findings.length > 0 && <section className="findings" key={severity}>
+        <h3>{severity === 'FAIL' ? 'Failures' : 'Warnings'} <span>{findings.length}</span></h3>
+        {findings.map((finding, index) => <article className="finding" key={finding.id + finding.path + index}>
+          <div className="finding-title"><code>{finding.id}</code><h4>{finding.title}</h4></div>
+          <div className="finding-path">{finding.path}{finding.line ? ':' + finding.line : ''}</div>
+          <pre><mark>{finding.evidence}</mark></pre>
+          <p>{finding.why}</p><p className="check">{finding.check}</p>
+        </article>)}
+      </section>
+    })}
+  </div>
+}

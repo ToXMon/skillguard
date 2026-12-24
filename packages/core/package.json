@@ -1,0 +1,14 @@
+{
+  "name": "@skillguard/core",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.ts",
+    "./limits": "./limits.ts"
+  },
+  "dependencies": {
+    "gray-matter": "^4.0.3",
+    "yaml": "^2.8.0",
+    "zod": "^4.0.0"
+  }
+}
