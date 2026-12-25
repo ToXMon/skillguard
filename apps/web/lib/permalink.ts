@@ -20,7 +20,7 @@ export function reportLink(report: Report, origin = typeof location !== 'undefin
   for (let offset = 0; offset < packed.length; offset += 8192) {
     rawBytes += String.fromCharCode(...packed.subarray(offset, offset + 8192))
   }
-  return `${origin}/#report/${safe.hash}/${btoa(rawBytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')}`
+  return origin + '/#report/' + safe.hash + '/' + btoa(rawBytes).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/, '')
 }
 
 const VALID_VERDICTS: Verdict[] = ['NO_FINDINGS', 'INCOMPLETE', 'CAUTION', 'AVOID']
@@ -63,9 +63,10 @@ export function readReportLink(fragment: string): Report | undefined {
         ['WARN', 'FAIL'].includes(finding.severity) &&
         (finding.line === undefined || Number.isInteger(finding.line)))
     ) return
+    const active = report.findings.filter(item => !item.suppressed)
     const expectedVerdict: Verdict =
-      report.findings.some(item => item.severity === 'FAIL') ? 'AVOID' :
-      report.findings.length ? 'CAUTION' :
+      active.some(item => item.severity === 'FAIL') ? 'AVOID' :
+      active.length ? 'CAUTION' :
       report.completeness.status === 'partial' ? 'INCOMPLETE' : 'NO_FINDINGS'
     if (report.verdict !== expectedVerdict) return
     return report

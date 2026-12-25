@@ -4,7 +4,12 @@
   "type": "module",
   "exports": {
     ".": "./index.ts",
-    "./limits": "./limits.ts"
+    "./limits": "./limits.ts",
+    "./attestation": "./attestation.ts",
+    "./baseline": "./baseline.ts",
+    "./osv": "./osv.ts",
+    "./sarif": "./sarif.ts",
+    "./capabilities": "./capabilities.ts"
   },
   "dependencies": {
     "gray-matter": "^4.0.3",

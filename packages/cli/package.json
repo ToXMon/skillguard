@@ -1,0 +1,21 @@
+{
+  "name": "@skillguard/cli",
+  "version": "2.0.0",
+  "private": false,
+  "type": "module",
+  "bin": {
+    "skillguard": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "skillguard": "node --import tsx src/cli.ts"
+  },
+  "dependencies": {
+    "@skillguard/core": "workspace:*"
+  },
+  "devDependencies": {
+    "tsx": "^4.20.0",
+    "typescript": "^5.9.0",
+    "@types/node": "^22.0.0"
+  }
+}

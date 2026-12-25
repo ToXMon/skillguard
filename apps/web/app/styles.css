@@ -102,3 +102,8 @@ footer { border-top: 1px solid var(--line); flex-wrap: wrap; }
 .imported-banner strong { color: var(--warn); display: block; margin-bottom: 2px; }
 .partial-warning { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 10px 0 12px; background: rgba(245, 166, 35, 0.08); font-size: 13px; color: var(--text); }
 .hash-note { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }
+.verified-banner { border: 1px solid var(--safe); background: rgba(61, 184, 122, 0.12); color: var(--text); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; }
+.verified-banner strong { color: var(--safe); display: block; margin-bottom: 2px; }
+.capability-strip { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0 4px; }
+.capability-chip { font: 600 11px/1 var(--mono), monospace; letter-spacing: 0.02em; text-transform: uppercase; border: 1px solid var(--line); border-radius: 999px; padding: 5px 8px; color: var(--muted); background: var(--surface); }
+.share-row button + button { margin-left: 6px; }

@@ -5,27 +5,24 @@ services:
     # ToXMon/skillguard is private, so the ghcr.io/toxmon/skillguard package is
     # private too until you change it. Pick one before deploying:
     #   a) Make the package public: GitHub > your profile > Packages > skillguard >
-    #      Package settings > Change visibility > Public. Akash providers can then
-    #      pull it with no credentials.
-    #   b) Keep it private and uncomment the credentials block below. Use a
-    #      classic GitHub PAT with ONLY the read:packages scope. Do not commit the
-    #      filled-in file; keep that copy local (for example deploy/deploy.local.yaml).
+    #      Package settings > Change visibility > Public.
+    #   b) Keep it private and uncomment the credentials block below with a
+    #      classic GitHub PAT that has ONLY read:packages. Do not commit secrets.
     # credentials:
     #   host: https://ghcr.io
     #   username: toxmon
     #   password: YOUR_READ_ONLY_GHCR_PAT
     #
-    # Optional runtime environment (the app runs fine without either):
+    # Optional runtime environment for SkillGuard v2.0:
     # env:
-    #   # Raises the GitHub REST API quota for GitHub-link scans from 60 requests/hour
-    #   # per IP (unauthenticated) to 5,000/hour. The app reads SKILLGUARD_GITHUB_TOKEN,
-    #   # not GITHUB_TOKEN. A token with no scopes is enough for public repos.
     #   - "SKILLGUARD_GITHUB_TOKEN=YOUR_GITHUB_TOKEN"
-    #   # Base URL for Open Graph / link-preview metadata (apps/web/app/layout.tsx).
-    #   # NOTE: the home page is prerendered at image build time, so this value is
-    #   # baked in during "docker build --build-arg SKILLGUARD_PUBLIC_URL=...".
-    #   # Setting it here at runtime does not change the prerendered pages.
-    #   - "SKILLGUARD_PUBLIC_URL=https://YOUR_DOMAIN"
+    #   - "SKILLGUARD_TRUST_PROXY=1"
+    #   - "SKILLGUARD_SIGNING_KEY=BASE64_PKCS8_OR_PEM"
+    #   - "SKILLGUARD_LLM_API_KEY=YOUR_OPENAI_COMPAT_KEY"
+    #   - "SKILLGUARD_LLM_BASE_URL=https://api.openai.com/v1"
+    #   - "SKILLGUARD_LLM_MODEL=gpt-4o-mini"
+    #   # SKILLGUARD_PUBLIC_URL must be a docker build-arg; runtime env does not
+    #   # rewrite prerendered Open Graph pages.
     expose:
       - port: 8080
         as: 80
@@ -45,10 +42,6 @@ profiles:
     akash:
       pricing:
         skillguard:
-          # uact = ACT, the stable compute credit Akash deployments are escrowed in
-          # (1 ACT = 1,000,000 uact, so 1000 uact = 0.001 ACT per block).
-          # uakt = AKT, the volatile network token, used for gas and to mint ACT.
-          # Price the lease in uact; keep AKT in the wallet only for gas and minting.
           denom: uact
           amount: 1000
 deployment:

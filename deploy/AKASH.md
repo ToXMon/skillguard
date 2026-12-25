@@ -87,12 +87,39 @@ provider-services lease-logs --dseq "$AKASH_DSEQ" --provider "$AKASH_PROVIDER" \
 
 For HTTPS and a custom domain, point a Cloudflare-managed hostname at the provider URI, as the README describes.
 
-## 5. Optional environment variables
+## 5. Optional environment variables (v2.0)
 
-Both are commented out in `deploy/deploy.yaml`.
+Commented out in `deploy/deploy.yaml`:
 
-- `SKILLGUARD_GITHUB_TOKEN`: the server-side token for GitHub REST API calls during GitHub-link scans. Without it GitHub allows 60 unauthenticated requests per hour per IP; with a token the limit is 5,000 per hour. A token with no scopes is enough for public repos. The app does not read `GITHUB_TOKEN`.
-- `SKILLGUARD_PUBLIC_URL`: base URL for Open Graph link previews. The home page is prerendered when the image is built, so set this as a build argument (`docker build --build-arg SKILLGUARD_PUBLIC_URL=https://YOUR_DOMAIN`, or the `SKILLGUARD_PUBLIC_URL` repository variable used by the workflow). Setting it at runtime in the SDL does not change the prerendered pages.
+- `SKILLGUARD_GITHUB_TOKEN`: raises GitHub REST quota for public repo scans (60/hr unauthenticated → 5,000/hr). No scopes required for public repos. The app does not read `GITHUB_TOKEN`.
+- `SKILLGUARD_TRUST_PROXY=1`: trust `CF-Connecting-IP` / `X-Forwarded-For` for rate limiting behind a reverse proxy.
+- `SKILLGUARD_SIGNING_KEY`: persistent Ed25519 private key (PEM or base64 PKCS8). If unset, the process generates an ephemeral key and marks `/api/v1/public-key` with `ephemeral: true`. Prefer a persistent key so attestations survive redeploys.
+- `SKILLGUARD_LLM_API_KEY`, `SKILLGUARD_LLM_BASE_URL` (default `https://api.openai.com/v1`), `SKILLGUARD_LLM_MODEL` (default `gpt-4o-mini`): enable fail-closed deep triage for `tier=deep`. Deep triage never downgrades deterministic FAIL/AVOID findings.
+- `SKILLGUARD_PUBLIC_URL`: Open Graph base URL. Must be a docker build-arg; runtime env does not rewrite prerendered pages.
+
+Generate a persistent signing key:
+
+```sh
+node -e "const {generateKeyPairSync}=require('crypto'); const {privateKey}=generateKeyPairSync('ed25519'); console.log(privateKey.export({type:'pkcs8',format:'der'}).toString('base64'))"
+```
+
+## 6. Rebuild image and refresh the live lease
+
+```sh
+# On your Mac (this box has no docker):
+echo "$GHCR_PAT" | docker login ghcr.io -u toxmon --password-stdin
+docker build --build-arg SKILLGUARD_PUBLIC_URL=https://YOUR_DOMAIN -t ghcr.io/toxmon/skillguard:latest .
+docker push ghcr.io/toxmon/skillguard:latest
+
+# Then update the Akash deployment:
+provider-services tx deployment update deploy/deploy.yaml --dseq "$AKASH_DSEQ" \
+  --from "$AKASH_KEY_NAME" --keyring-backend "$AKASH_KEYRING_BACKEND" \
+  --node "$AKASH_NODE" --chain-id "$AKASH_CHAIN_ID" -y
+provider-services send-manifest deploy/deploy.yaml --dseq "$AKASH_DSEQ" --provider "$AKASH_PROVIDER" \
+  --from "$AKASH_KEY_NAME" --keyring-backend "$AKASH_KEYRING_BACKEND" --node "$AKASH_NODE"
+```
+
+Pin `sha-<short>` in the SDL when you want predictable pulls instead of floating `latest`.
 
 ## Updating and closing
 

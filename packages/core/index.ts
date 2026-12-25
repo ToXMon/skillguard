@@ -3,6 +3,9 @@ import { parse } from 'yaml'
 import { z } from 'zod'
 import type { Completeness, Finding, ManifestData, Provenance, Report, SkillFile, Verdict } from './types'
 import { ENGINE_VERSION, MAX_FILE_BYTES, MAX_FILES, MAX_TOTAL_BYTES } from './limits'
+import { buildCapabilities } from './capabilities'
+import { withFingerprints } from './baseline'
+import { correlateCrossFile } from './rules/SGA014'
 import SGA001 from './rules/SGA001'
 import SGA002 from './rules/SGA002'
 import SGA003 from './rules/SGA003'
@@ -14,18 +17,28 @@ import SGA008 from './rules/SGA008'
 import SGA009 from './rules/SGA009'
 import SGA010 from './rules/SGA010'
 import SGA011 from './rules/SGA011'
+import SGA012 from './rules/SGA012'
+import SGA013 from './rules/SGA013'
+import SGA014 from './rules/SGA014'
+import SGA015 from './rules/SGA015'
 import { benignMediaPath, dangerousBinaryPath, hasShebang, markdown, script, skill } from './rules/helpers'
 
 export type { Completeness, Finding, ManifestData, Provenance, Report, SkillFile, Verdict }
+export type { Attestation, BaselineFile, CapabilityManifest, CapabilityFlag } from './types'
 export type MakeReportOptions = {
   skippedFiles?: number
   skippedReasons?: string[]
   truncated?: boolean
   provenance?: Provenance
 }
-export const rules = [SGA001, SGA002, SGA003, SGA004, SGA005, SGA006, SGA007, SGA008, SGA009, SGA010, SGA011]
+export const rules = [SGA001, SGA002, SGA003, SGA004, SGA005, SGA006, SGA007, SGA008, SGA009, SGA010, SGA011, SGA012, SGA013, SGA014, SGA015]
 export { ENGINE_VERSION, MAX_FILES, MAX_FILE_BYTES, MAX_TOTAL_BYTES } from './limits'
 export { benignMediaPath, dangerousBinaryPath, hasShebang, markdown, script, skill }
+export { buildCapabilities } from './capabilities'
+export { applyBaseline, createBaseline, findingFingerprint, parseBaseline, withFingerprints } from './baseline'
+export { checkOsvVulnerabilities, parseDependencies } from './osv'
+export { toSarif } from './sarif'
+export { correlateCrossFile } from './rules/SGA014'
 
 const list = z.union([z.string(), z.array(z.string())])
 const manifestSchema = z.object({
@@ -43,7 +56,6 @@ function parseManifest(file?: SkillFile): { data?: ManifestData; error?: boolean
     if (parsed.success) return { data: parsed.data }
     return { error: true }
   } catch {
-    // Malformed metadata cannot prevent scanning the original text.
     return { error: true }
   }
 }
@@ -51,7 +63,6 @@ function parseManifest(file?: SkillFile): { data?: ManifestData; error?: boolean
 function asList(value?: string | string[]) {
   if (Array.isArray(value)) return value
   if (!value) return []
-  // Split comma-separated entries first so "Bash(agent-browser:*), Bash(npx agent-browser:*)" keeps each grant intact.
   if (value.includes(',')) return value.split(',').map(item => item.trim()).filter(Boolean)
   return value.split(/\s+/).filter(Boolean)
 }
@@ -114,6 +125,10 @@ export function sortFindings(findings: Finding[]): Finding[] {
   )
 }
 
+export async function finalizeFindings(findings: Finding[]): Promise<Finding[]> {
+  return withFingerprints(sortFindings([...findings, ...correlateCrossFile(findings)]))
+}
+
 export async function makeReport(
   files: SkillFile[],
   findings: Finding[],
@@ -128,7 +143,7 @@ export async function makeReport(
   const digest = await crypto.subtle.digest('SHA-256', input)
   const hash = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')
 
-  const sortedFindings = sortFindings(findings)
+  const sortedFindings = await finalizeFindings(findings)
   const skippedFiles = options.skippedFiles ?? 0
   const skippedReasons = [...(options.skippedReasons ?? [])]
   const truncated = Boolean(options.truncated)
@@ -145,9 +160,10 @@ export async function makeReport(
     skippedReasons,
     truncated,
   }
+  const active = sortedFindings.filter(finding => !finding.suppressed)
   const verdict: Verdict =
-    sortedFindings.some(finding => finding.severity === 'FAIL') ? 'AVOID' :
-    sortedFindings.length ? 'CAUTION' :
+    active.some(finding => finding.severity === 'FAIL') ? 'AVOID' :
+    active.length ? 'CAUTION' :
     status === 'partial' ? 'INCOMPLETE' : 'NO_FINDINGS'
 
   return {
@@ -159,6 +175,7 @@ export async function makeReport(
     completeness,
     findings: sortedFindings,
     notes,
+    capabilities: buildCapabilities(sortedFindings),
     ...(options.provenance ? { provenance: options.provenance } : {}),
   }
 }

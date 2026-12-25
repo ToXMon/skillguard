@@ -33,3 +33,19 @@ docker run --rm -p 8080:8080 ghcr.io/toxmon/skillguard:latest
 ```
 
 The [Akash SDL](deploy/deploy.yaml) points at `ghcr.io/toxmon/skillguard`. Step-by-step `provider-services` CLI commands, including how to handle the private GHCR package, are in [deploy/AKASH.md](deploy/AKASH.md). Point a Cloudflare-managed hostname at the resulting provider and configure TLS there. The deployment needs a funded Akash account. The service runs as an unprivileged user and listens on port 8080.
+
+## CLI (`@skillguard/cli`)
+
+```sh
+pnpm cli scan ./path/to/skill --format text|json|sarif
+pnpm cli scan ./path/to/skill --osv --baseline .skillguard-baseline.json --fail-on caution
+pnpm cli scan https://github.com/org/repo --format json
+```
+
+Exit codes: `0` below threshold, `1` at/above `--fail-on`, `2` usage/error.
+
+## Hosted API (v2)
+
+- `GET /api/v1/public-key` — Ed25519 public key for attestation verification
+- `GET|POST /api/v1/scan?url=...&tier=static|deep&format=json|ndjson` — signed Report v2 + capabilities + `X-SkillGuard-Cache`
+- `/api/scan` remains the web UI NDJSON stream and now also signs + caches + runs OSV

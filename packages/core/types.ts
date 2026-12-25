@@ -3,6 +3,8 @@ export type Verdict = 'NO_FINDINGS' | 'INCOMPLETE' | 'CAUTION' | 'AVOID'
 export type Finding = {
   id: string; title: string; severity: 'FAIL' | 'WARN'; path: string
   line?: number; evidence: string; why: string; check: string
+  fingerprint?: string
+  suppressed?: boolean
 }
 export type ManifestData = {
   name?: string
@@ -35,6 +37,28 @@ export type Provenance = {
   repoCreatedAt?: string
   repoPushedAt?: string
 }
+export type CapabilityEvidence = { path: string; line?: number; ruleId: string }
+export type CapabilityFlag =
+  | 'shell'
+  | 'network'
+  | 'filesystemWrite'
+  | 'secrets'
+  | 'mcp'
+  | 'agentConfigWrite'
+  | 'nativeCode'
+export type CapabilityEntry = {
+  present: boolean
+  evidence: CapabilityEvidence[]
+}
+export type CapabilityManifest = Record<CapabilityFlag, CapabilityEntry>
+export type Attestation = {
+  alg: 'Ed25519'
+  keyId: string
+  signedAt: string
+  signature: string
+  payloadHash: string
+  ephemeral?: boolean
+}
 export type Report = {
   version: 2
   engineVersion: string
@@ -45,4 +69,15 @@ export type Report = {
   findings: Finding[]
   notes: string[]
   provenance?: Provenance
+  capabilities?: CapabilityManifest
+  attestation?: Attestation
+  baselineApplied?: boolean
+  suppressedCount?: number
+}
+
+export type BaselineFile = {
+  version: 1
+  engineVersion?: string
+  createdAt?: string
+  fingerprints: string[]
 }

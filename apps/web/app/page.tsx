@@ -2,9 +2,11 @@
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
 import type { Finding, Report, SkillFile, Verdict } from '@skillguard/core'
+import { toSarif } from '@skillguard/core/sarif'
 import { MAX_FILE_BYTES } from '@skillguard/core/limits'
 import { droppedFiles, readPicked, type ReadPickedResult } from '../lib/local-files'
 import { readReportLink, reportLink } from '../lib/permalink'
+import { fetchPublicKey, verifyAttestationBrowser } from '../lib/verify-attestation'
 import { sourceFrom } from '../lib/source'
 
 type Entry = { path: string; findings: Finding[] }
@@ -33,6 +35,8 @@ export default function Home() {
   const [drag, setDrag] = useState(false)
   const [copy, setCopy] = useState('')
   const [shared, setShared] = useState(false)
+  const [attestationVerified, setAttestationVerified] = useState(false)
+  const [attestationMeta, setAttestationMeta] = useState<{ keyId?: string; ephemeral?: boolean }>({})
   const input = useRef<HTMLTextAreaElement>(null)
   const filePicker = useRef<HTMLInputElement>(null)
   const folderPicker = useRef<HTMLInputElement>(null)
@@ -45,16 +49,28 @@ export default function Home() {
 
   useEffect(() => {
     folderPicker.current?.setAttribute('webkitdirectory', '')
-    function loadLink() {
+    async function loadLink() {
       if (!location.hash.startsWith('#report/')) return
       const decoded = readReportLink(location.hash)
       if (!decoded) { setError('This report link is incomplete or invalid. You can start a new scan below.'); return }
       setReports({ 'Shared report': decoded })
       setSelected('Shared report')
       setShared(true)
+      setAttestationVerified(false)
+      setAttestationMeta({})
+      if (decoded.attestation) {
+        const key = await fetchPublicKey()
+        if (key) {
+          const result = await verifyAttestationBrowser(decoded, key)
+          if (result.ok) {
+            setAttestationVerified(true)
+            setAttestationMeta({ keyId: result.keyId, ephemeral: key.ephemeral })
+          }
+        }
+      }
     }
-    loadLink()
-    window.addEventListener('hashchange', loadLink)
+    void loadLink()
+    window.addEventListener('hashchange', () => { void loadLink() })
     if (!location.hash && matchMedia('(pointer: fine)').matches) input.current?.focus({ preventScroll: true })
     return () => { window.removeEventListener('hashchange', loadLink); request.current?.abort(); sequence.current++ }
   }, [])
@@ -64,7 +80,7 @@ export default function Home() {
     request.current = null
     const id = ++sequence.current
     setEntries({}); setReports({}); setErrors({}); setSkills([]); setSelected(local)
-    setStatus(message); setError(''); setCopy(''); setBusy(true); setShared(false)
+    setStatus(message); setError(''); setCopy(''); setBusy(true); setShared(false); setAttestationVerified(false); setAttestationMeta({})
     if (location.hash) history.replaceState(null, '', location.pathname + location.search)
     return id
   }
@@ -182,7 +198,7 @@ export default function Home() {
     onDrop={drop}>
     <header className="masthead"><a className="brand" href="/" aria-label="SkillGuard home"><span aria-hidden="true" className="brand-mark">⌘</span>SkillGuard</a><span className="mast-note">Static skill scanner</span></header>
     <main id="content">
-      {shared && report && <ReportCard report={report} imported share={share} copy={copy} />}
+      {shared && report && <ReportCard report={report} imported verified={attestationVerified} attestationMeta={attestationMeta} share={share} copy={copy} />}
       <section className="hero" aria-labelledby="hero-title">
         <h1 id="hero-title">Scan an agent skill<span>.</span></h1>
         <p className="intro">Static pre-install check for third-party agent skills. Inspects files against deterministic rules and cites every match.</p>
@@ -219,14 +235,14 @@ export default function Home() {
             if (picked.length) void runLocal(() => readPicked(picked))
           }} />
         </div>
-        <div className="scan-meta"><span><i aria-hidden="true" /> Paste and file scans stay on this device</span><span>11 deterministic rules · 0 code executed</span></div>
+        <div className="scan-meta"><span><i aria-hidden="true" /> Paste and file scans stay on this device</span><span>15 deterministic rules · SARIF · Ed25519 attestations</span></div>
       </section>
       {(busy || log.length > 0 || error || skills.length > 0 || (!shared && report)) && <section className="results" aria-label="Scan results">
         {skills.length > 1 && <div className="skill-list" role="group" aria-label="Skills found">
           {skills.map(skill => <button key={skill} aria-pressed={selected === skill} onClick={() => { setSelected(skill); setCopy('') }}>{skill}</button>)}
         </div>}
         {(error || errors[selected]) && <div className="scan-error" role="alert"><p>{error || errors[selected]}</p><button onClick={() => filePicker.current?.click()}>Choose local files</button></div>}
-        {report && !shared && <ReportCard report={report} imported={false} share={share} copy={copy} />}
+        {report && !shared && <ReportCard report={report} imported={false} verified={false} attestationMeta={{}} share={share} copy={copy} />}
         {(busy || log.length > 0) && <details className="log" open={busy || !report}>
           <summary>Scan log {log.length > 0 && <span>{log.length} files</span>}</summary>
           <div className="log-lines" role="log" aria-label="Live scan">
@@ -253,30 +269,56 @@ const verdictLabels: Record<Verdict, string> = {
   AVOID: 'AVOID',
 }
 
-function ReportCard({ report, imported, share, copy }: { report: Report; imported: boolean; share: (report: Report) => void; copy: string }) {
+function ReportCard({ report, imported, verified = false, attestationMeta = {}, share, copy }: {
+  report: Report; imported: boolean; verified?: boolean; attestationMeta?: { keyId?: string; ephemeral?: boolean }; share: (report: Report) => void; copy: string
+}) {
   const skipped = report.completeness.skippedFiles
+  const activeFindings = report.findings.filter(finding => !finding.suppressed)
   const descriptions: Record<Verdict, string> = {
     NO_FINDINGS: `No rules fired in the ${report.files} scanned files. This is a static check, not a guarantee of safety—review permissions and run untrusted skills in a sandbox.`,
     INCOMPLETE: `${skipped > 0 ? skipped : 'Some'} files were skipped due to scan limits or unsupported formats. Unscanned files were not checked.`,
     CAUTION: 'Review the warnings before installing.',
     AVOID: 'Resolve the flagged behavior before installing.',
   }
-  const clearanceClass = imported
+  const clearanceClass = imported && !verified
     ? 'clearance clearance-imported'
     : `clearance verdict-${report.verdict.toLowerCase()}`
+  const caps = report.capabilities
+    ? Object.entries(report.capabilities).filter(([, value]) => value.present).map(([key]) => key)
+    : []
+
+  function download(kind: 'json' | 'sarif') {
+    const payload = kind === 'sarif' ? toSarif(report) : report
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download = kind === 'sarif' ? 'skillguard-report.sarif.json' : 'skillguard-report.json'
+    anchor.click()
+    URL.revokeObjectURL(url)
+  }
 
   return <div className="report">
-    {imported && (
+    {imported && verified && (
+      <div className="verified-banner" role="status">
+        <strong>Verified Server Attestation</strong>
+        Ed25519 signature matched this instance public key
+        {attestationMeta.keyId ? <> (<code>{attestationMeta.keyId}</code>)</> : null}
+        {report.provenance?.commitSha ? <> · commit <code>{report.provenance.commitSha.slice(0, 7)}</code></> : null}
+        {attestationMeta.ephemeral ? <> · ephemeral signing key</> : null}.
+      </div>
+    )}
+    {imported && !verified && (
       <div className="imported-banner" role="alert">
         <strong>Imported report link — unverified.</strong>
-        Generated elsewhere and not re-checked by this browser. Re-scan the source to verify.
+        Generated elsewhere and not re-checked by this browser, or the Ed25519 attestation did not verify against this instance. Re-scan the source to verify.
       </div>
     )}
     <div className={clearanceClass}>
-      <div className="report-label">{imported ? 'Imported scan verdict (unverified)' : 'Scan verdict'}</div>
+      <div className="report-label">{imported && !verified ? 'Imported scan verdict (unverified)' : imported ? 'Imported scan verdict (attested)' : 'Scan verdict'}</div>
       <div className="verdict-line">
         <h2>{verdictLabels[report.verdict]}</h2>
-        <span>{report.files} scanned{skipped > 0 ? ` · ${skipped} skipped` : ''} · {report.findings.length} findings</span>
+        <span>{report.files} scanned{skipped > 0 ? ` · ${skipped} skipped` : ''} · {activeFindings.length} findings</span>
       </div>
       <p>{descriptions[report.verdict]}</p>
       {report.completeness.status === 'partial' && report.verdict !== 'INCOMPLETE' && (
@@ -284,18 +326,28 @@ function ReportCard({ report, imported, share, copy }: { report: Report; importe
           Incomplete scan: {skipped > 0 ? `${skipped} files were skipped` : 'some files were omitted'} due to scan limits or unsupported formats. Unscanned files were not checked.
         </div>
       )}
+      {caps.length > 0 && (
+        <div className="capability-strip" aria-label="Capability manifest">
+          {caps.map(cap => <span key={cap} className="capability-chip">{cap}</span>)}
+        </div>
+      )}
       <div className="hash">
         SHA-256 <code>{report.hash}</code>
         {report.provenance?.commitSha && <> · commit <code>{report.provenance.commitSha.slice(0, 7)}</code></>}
-        {imported && <span className="hash-note">Identifies scanned inputs only; does not cryptographically sign this report.</span>}
+        {imported && !verified && <span className="hash-note">Identifies scanned inputs only; does not cryptographically sign this report.</span>}
       </div>
-      <div className="share-row"><button onClick={() => share(report)}>Copy report link <span aria-hidden="true">↗</span></button><span>Shared links carry unverified excerpts (secret tokens redacted).</span></div>
+      <div className="share-row">
+        <button onClick={() => share(report)}>Copy report link <span aria-hidden="true">↗</span></button>
+        <button type="button" onClick={() => download('json')}>Download JSON</button>
+        <button type="button" onClick={() => download('sarif')}>Download SARIF</button>
+        <span>Shared links verify only when the embedded Ed25519 attestation matches this instance.</span>
+      </div>
       <span className="copy-status" role="status">{copy}</span>
       {copy.startsWith('Copy the') && <input readOnly aria-label="Report link" value={reportLink(report)} onFocus={event => event.target.select()} />}
     </div>
     {report.notes.length > 0 && <ul className="report-notes">{report.notes.map(note => <li key={note}>{note}</li>)}</ul>}
     {(['FAIL', 'WARN'] as const).map(severity => {
-      const findings = report.findings.filter(finding => finding.severity === severity)
+      const findings = activeFindings.filter(finding => finding.severity === severity)
       return findings.length > 0 && <section className="findings" key={severity}>
         <h3>{severity === 'FAIL' ? 'Failures' : 'Warnings'} <span>{findings.length}</span></h3>
         {findings.map((finding, index) => <article className="finding" key={finding.id + finding.path + index}>
