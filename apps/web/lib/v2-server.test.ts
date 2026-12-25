@@ -2,6 +2,7 @@ import { describe, expect, it, beforeEach } from 'vitest'
 import { makeReport, type Finding, type Report, type SkillFile } from '@skillguard/core'
 import { ScanCache } from './scan-cache'
 import { mergeFailClosed, runDeepTriage } from './deep-triage'
+import { finalizeServerReport } from './finalize-server-report'
 
 describe('ScanCache', () => {
   it('returns HIT then expires / evicts', async () => {
@@ -47,5 +48,37 @@ describe('fail-closed deep triage', () => {
     expect(merged.verdict).toBe('NO_FINDINGS') // merge preserves original verdict; LLM is WARN-only advisory
     expect(merged.findings.some(f => f.id === 'LLM')).toBe(true)
     delete process.env.SKILLGUARD_LLM_API_KEY
+  })
+})
+
+describe('finalizeServerReport OSV fail-closed completeness', () => {
+  it('marks scan INCOMPLETE when OSV lookup fails on pinned dependencies', async () => {
+    const files: SkillFile[] = [
+      { path: 'SKILL.md', text: '---\nname: clean\n---\n# Clean skill\n' },
+      { path: 'package.json', text: JSON.stringify({ name: 'clean', dependencies: { lodash: '4.17.21' } }) },
+    ]
+    const failingFetch = async () => new Response('upstream error', { status: 503 })
+    const report = await finalizeServerReport(files, [], [], {
+      osv: true,
+      osvFetchImpl: failingFetch as unknown as typeof fetch,
+      sign: false,
+    })
+    expect(report.verdict).toBe('INCOMPLETE')
+    expect(report.completeness.status).toBe('partial')
+    expect(report.completeness.skippedReasons.some(r => /OSV.dev returned HTTP 503/.test(r))).toBe(true)
+  })
+
+  it('stays NO_FINDINGS when skill has no pinned dependencies even if OSV fetch would fail', async () => {
+    const files: SkillFile[] = [
+      { path: 'SKILL.md', text: '---\nname: clean\n---\n# Clean skill\n' },
+    ]
+    const failingFetch = async () => { throw new Error('network down') }
+    const report = await finalizeServerReport(files, [], [], {
+      osv: true,
+      osvFetchImpl: failingFetch as unknown as typeof fetch,
+      sign: false,
+    })
+    expect(report.verdict).toBe('NO_FINDINGS')
+    expect(report.completeness.status).toBe('complete')
   })
 })

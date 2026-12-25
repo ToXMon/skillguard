@@ -88,7 +88,7 @@ function severityOf(vuln: OsvVuln): 'FAIL' | 'WARN' {
 export async function checkOsvVulnerabilities(
   files: SkillFile[],
   options: OsvOptions = {},
-): Promise<{ findings: Finding[]; note?: string }> {
+): Promise<{ findings: Finding[]; note?: string; incompleteReason?: string }> {
   const packages = parseDependencies(files)
   if (!packages.length) return { findings: [] }
   const timeoutMs = options.timeoutMs ?? 4000
@@ -107,7 +107,10 @@ export async function checkOsvVulnerabilities(
       }),
       signal: controller.signal,
     })
-    if (!response.ok) return { findings: [], note: 'OSV.dev returned HTTP ' + response.status + '; CVE check skipped.' }
+    if (!response.ok) {
+      const reason = 'OSV.dev returned HTTP ' + response.status + '; CVE check skipped.'
+      return { findings: [], note: reason, incompleteReason: reason }
+    }
     const body = await response.json() as OsvBatchResponse
     const findings: Finding[] = []
     ;(body.results ?? []).forEach((result, index) => {
@@ -132,7 +135,8 @@ export async function checkOsvVulnerabilities(
     return { findings }
   } catch (error) {
     const message = error instanceof Error ? error.message : 'unknown error'
-    return { findings: [], note: 'OSV.dev unreachable (' + message + '); CVE check skipped.' }
+    const reason = 'OSV.dev unreachable (' + message + '); CVE check skipped.'
+    return { findings: [], note: reason, incompleteReason: reason }
   } finally {
     clearTimeout(timer)
   }

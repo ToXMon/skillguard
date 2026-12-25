@@ -130,14 +130,18 @@ async function main() {
     for (const file of local.files) findings.push(...scanFile(file))
     findings.push(...checkVersions(local.files))
     const notes = [...local.notes]
+    const skippedReasons = [...local.skippedReasons]
     if (opts.osv) {
       const osv = await checkOsvVulnerabilities(local.files)
       findings.push(...osv.findings)
       if (osv.note) notes.push(osv.note)
+      if (osv.incompleteReason && !skippedReasons.includes(osv.incompleteReason)) {
+        skippedReasons.push(osv.incompleteReason)
+      }
     }
     report = await makeReport(local.files, findings, notes, {
       skippedFiles: local.skippedFiles,
-      skippedReasons: local.skippedReasons,
+      skippedReasons,
       truncated: local.truncated,
       provenance: { source: 'file:' + resolve(opts.target) },
     })
