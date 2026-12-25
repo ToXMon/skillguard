@@ -1,7 +1,19 @@
 import type { Context, Match, SkillFile } from '../types'
+
 export const skill = (file: SkillFile) => /(^|\/)SKILL\.md$/i.test(file.path)
-export const script = (file: SkillFile) => /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|fish|ps1|rb|pl|go|php|bat|cmd|lua)$/i.test(file.path)
 export const markdown = (file: SkillFile) => /\.(?:md|markdown|mdx)$/i.test(file.path)
+export const hasShebang = (text: string) => /^#!\s*\/\S+/.test(text)
+export const scriptExtension = (path: string) =>
+  /\.(?:[cm]?[jt]sx?|py|sh|bash|zsh|fish|ps1|rb|pl|go|php|bat|cmd|lua)$/i.test(path)
+export const script = (file: SkillFile) =>
+  scriptExtension(file.path) || (!markdown(file) && !file.binary && hasShebang(file.text))
+
+export const benignMediaPath = (path: string) =>
+  /\.(?:png|jpe?g|gif|webp|svg|ico|bmp|avif|woff2?|ttf|otf|eot|pdf|mp3|mp4|webm|wav|ogg)$/i.test(path)
+
+export const dangerousBinaryPath = (path: string) =>
+  /(?:^|\/)(?:node_modules|\.venv|venv|__pycache__)(?:\/|$)|\.(?:exe|dll|so|dylib|wasm|bin|class|pyc|pyo|jar|whl|egg|zip|tar\.gz|tgz|tar\.bz2|7z|rar)$/i.test(path)
+
 export const EVIDENCE_LIMIT = 280
 
 /** Trim a line for display, keeping the matched span visible when the line is long. */
@@ -29,6 +41,15 @@ const slashComments = /\.(?:[cm]?[jt]sx?|go|php)$/i
 const hashComments = /\.(?:py|sh|bash|zsh|fish|ps1|rb|pl|php|ya?ml|toml|ini|cfg|env)$|(?:^|\/)\.env$/i
 const dashComments = /\.(?:lua|sql)$/i
 
+function shebangCommentStyle(text: string): { slash: boolean; hash: boolean; shell: boolean } {
+  const first = text.split(/\r?\n/, 1)[0] ?? ''
+  if (!hasShebang(first)) return { slash: false, hash: false, shell: false }
+  if (/\b(?:node|deno|bun|ts-node|tsx)\b/i.test(first)) return { slash: true, hash: false, shell: false }
+  if (/\b(?:sh|bash|zsh|fish|dash|ash|ksh)\b/i.test(first)) return { slash: false, hash: true, shell: true }
+  if (/\b(?:python\d*|ruby|perl|awk|Rscript)\b/i.test(first)) return { slash: false, hash: true, shell: false }
+  return { slash: false, hash: true, shell: true }
+}
+
 /**
  * Blank out code comments while preserving every offset and line break, so findings
  * keep their original line numbers and evidence. Markdown is returned unchanged:
@@ -36,8 +57,9 @@ const dashComments = /\.(?:lua|sql)$/i
  */
 export function withoutComments(file: SkillFile): string {
   const text = file.text
-  const slash = slashComments.test(file.path)
-  const hash = hashComments.test(file.path)
+  const sb = !scriptExtension(file.path) && !markdown(file) ? shebangCommentStyle(text) : { slash: false, hash: false, shell: false }
+  const slash = slashComments.test(file.path) || sb.slash
+  const hash = hashComments.test(file.path) || sb.hash
   const dash = dashComments.test(file.path)
   if (markdown(file) || !(slash || hash || dash)) return text
   const chars = text.split('')
@@ -61,7 +83,6 @@ export function withoutComments(file: SkillFile): string {
       continue
     }
     if (slash && c === '/' && (previous === '' || regexAllowedAfter.test(previous))) {
-      // Skip regex literals so "//" or "/*" inside them is not read as a comment.
       let j = i + 1
       let inClass = false
       let closed = false
@@ -86,7 +107,7 @@ export function withoutComments(file: SkillFile): string {
     }
     if (hash && c === '#') {
       const before = text[i - 1] ?? '\n'
-      const shell = /\.(?:sh|bash|zsh|fish)$/i.test(file.path)
+      const shell = /\.(?:sh|bash|zsh|fish)$/i.test(file.path) || sb.shell
       const boundary = !shell || /\s/.test(before) || /[;&|()]/.test(before)
       if (boundary && !(i === 0 && next === '!')) {
         const end = text.indexOf('\n', i)
@@ -137,7 +158,6 @@ export function codeOnly(file: SkillFile): string {
     }
     if (fenceMatch) { fence = fenceMatch[1]; return }
     if (/^(?: {4}|\t)/.test(line)) return
-    // Prose line: keep only inline code spans.
     let cursor = 0
     for (const span of line.matchAll(/(`+)(?!`)(.+?)(?<!`)\1(?!`)/g)) {
       mask(chars, start + cursor, start + span.index)
@@ -148,22 +168,35 @@ export function codeOnly(file: SkillFile): string {
   return chars.join('')
 }
 
+/** Return 1-based inclusive frontmatter line range if YAML frontmatter is present. */
+export function frontmatterLines(text: string): { start: number; end: number } | undefined {
+  const source = text.split(/\r?\n/)
+  if ((source[0] ?? '').replace(/^\uFEFF/, '').trim() !== '---') return undefined
+  for (let i = 1; i < source.length; i++) {
+    if (/^(?:---|\.\.\.)\s*$/.test(source[i])) return { start: 1, end: i + 1 }
+  }
+  return undefined
+}
+
 /** Transforms the scanned text (offsets preserved) before matching. */
 export type TextFilter = (file: SkillFile) => string
 
-export function lines(ctx: Context, find: (line: string) => { index: number; length: number } | undefined,
+export function lines(ctx: Context, find: (line: string, lineNumber: number) => { index: number; length: number } | undefined,
   filter?: TextFilter): Match[] {
   const original = ctx.file.text.split(/\r?\n/)
   const scanned = filter ? filter(ctx.file).split(/\r?\n/) : original
   return original.flatMap((line, index) => {
     const subject = scanned ? scanned[index] : line
-    const hit = find(subject)
+    const hit = find(subject, index + 1)
     return hit ? [{ line: index + 1, evidence: excerpt(line, hit.index, hit.index + hit.length) }] : []
   }).slice(0, 20)
 }
 
 /** Marks a rule as scanning code only: comments in code files are ignored. */
 export const codeLines: TextFilter = withoutComments
+
+/** In Markdown, scan only code blocks/inline code/frontmatter; in code files, strip comments. */
+export const codeOrMarkdownCode: TextFilter = file => markdown(file) ? codeOnly(file) : withoutComments(file)
 
 export const matching = (pattern: RegExp, filter?: TextFilter) => (ctx: Context) =>
   lines(ctx, line => {

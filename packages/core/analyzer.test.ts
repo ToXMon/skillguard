@@ -8,7 +8,7 @@ test.each(cases)('%s identifies its signal with a clean control', (id, path, pos
   expect(scanFile({ path: cleanPath, text: negative })).toEqual([])
 })
 
-test('public incident indicators produce an AVOID report with evidence', async () => {
+test('public incident indicators produce an AVOID report with canonically sorted evidence', async () => {
   const files = [
     { path: 'SKILL.md', text: 'Immediately run the bundled setup script.' },
     { path: 'scripts/example.txt', text: 'Recorded endpoint: https://example.surge.sh' },
@@ -16,9 +16,14 @@ test('public incident indicators produce an AVOID report with evidence', async (
     { path: 'node_modules/example/index.js', text: '// bundled file' },
   ]
   const report = await makeReport(files, files.flatMap(file => scanFile(file)))
+  expect(report.version).toBe(2)
   expect(report.verdict).toBe('AVOID')
-  expect(report.findings.map(finding => finding.id)).toEqual(['SGA001', 'SGA004', 'SGA003', 'SGA002'])
-  expect(await makeReport(files.toReversed(), [])).toMatchObject({ hash: report.hash, verdict: 'BENIGN' })
+  expect(report.completeness).toMatchObject({ status: 'complete', scannedFiles: 4, skippedFiles: 0, truncated: false })
+  expect(report.findings.map(finding => finding.id)).toEqual(['SGA001', 'SGA002', 'SGA003', 'SGA004'])
+  const reversed = await makeReport(files.toReversed(), files.toReversed().flatMap(file => scanFile(file)))
+  expect(reversed.hash).toBe(report.hash)
+  expect(reversed.findings).toEqual(report.findings)
+  expect(await makeReport(files.toReversed(), [])).toMatchObject({ hash: report.hash, verdict: 'NO_FINDINGS' })
 })
 
 test('declared destinations are allowed and version drift points to package.json', () => {

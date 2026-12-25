@@ -94,3 +94,11 @@ footer { border-top: 1px solid var(--line); flex-wrap: wrap; }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } }
 .log-evidence { padding: 2px 0 4px 24px; overflow-wrap: anywhere; }
 .log-evidence span { color: var(--muted); }
+
+.verdict-no_findings { --stamp: var(--safe); }
+.verdict-incomplete { --stamp: var(--warn); }
+.clearance-imported { --stamp: var(--muted); border-style: dashed; }
+.imported-banner { border: 1px solid var(--warn); background: rgba(245, 166, 35, 0.12); color: var(--text); border-radius: 6px; padding: 12px 14px; margin-bottom: 16px; font-size: 14px; line-height: 1.45; }
+.imported-banner strong { color: var(--warn); display: block; margin-bottom: 2px; }
+.partial-warning { border-left: 3px solid var(--warn); padding: 6px 10px; margin: 10px 0 12px; background: rgba(245, 166, 35, 0.08); font-size: 13px; color: var(--text); }
+.hash-note { display: block; font-size: 11px; color: var(--muted); margin-top: 3px; }

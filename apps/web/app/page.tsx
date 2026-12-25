@@ -1,9 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState, type DragEvent } from 'react'
-import type { Finding, Report, SkillFile } from '@skillguard/core'
+import type { Finding, Report, SkillFile, Verdict } from '@skillguard/core'
 import { MAX_FILE_BYTES } from '@skillguard/core/limits'
-import { droppedFiles, readPicked } from '../lib/local-files'
+import { droppedFiles, readPicked, type ReadPickedResult } from '../lib/local-files'
 import { readReportLink, reportLink } from '../lib/permalink'
 import { sourceFrom } from '../lib/source'
 
@@ -15,6 +15,7 @@ type Event =
   | { type: 'file'; skill: string; path: string; findings: Finding[] }
   | { type: 'unavailable'; skill: string; message: string }
   | { type: 'report'; skill: string; report: Report }
+  | { type: 'done' }
 const local = 'Local files'
 const tick = () => new Promise<void>(resolve => setTimeout(resolve, 0))
 const skillPath = /(^|\/)SKILL\.md$/i
@@ -70,12 +71,13 @@ export default function Home() {
   function record(skill: string, entry: Entry) {
     setEntries(previous => ({ ...previous, [skill]: [...(previous[skill] ?? []), entry] }))
   }
-  async function runLocal(produce: () => Promise<{ files: SkillFile[]; notes: string[] }>) {
+  async function runLocal(produce: () => Promise<ReadPickedResult>) {
     const id = begin('Reading local input')
     try {
-      const [{ checkVersions, makeReport, scanFile }, { files, notes }] = await Promise.all([
+      const [{ checkVersions, makeReport, scanFile }, produced] = await Promise.all([
         import('@skillguard/core'), produce(),
       ])
+      const { files, notes, skippedFiles, skippedReasons, truncated } = produced
       const manifests = files.filter(file => skillPath.test(file.path))
       const findings: Finding[] = []
       const ordered = [...manifests, ...files.filter(file => !skillPath.test(file.path))]
@@ -89,7 +91,7 @@ export default function Home() {
         if (index % 8 === 0) await tick()
       }
       findings.push(...checkVersions(files))
-      const result = await makeReport(files, findings, notes)
+      const result = await makeReport(files, findings, notes, { skippedFiles, skippedReasons, truncated })
       if (id === sequence.current) setReports({ [local]: result })
     } catch (reason) {
       if (id === sequence.current) setError(reason instanceof Error ? reason.message : 'Could not read these files.')
@@ -106,7 +108,7 @@ export default function Home() {
     }
     void runLocal(async () => {
       if (new TextEncoder().encode(text).length > MAX_FILE_BYTES) throw new Error('Pasted text exceeds 256 KB. Choose smaller files to scan.')
-      return { files: [{ path: 'SKILL.md', text }], notes: [] }
+      return { files: [{ path: 'SKILL.md', text }], notes: [], skippedFiles: 0, skippedReasons: [], truncated: false }
     })
   }
   async function runGit(text: string) {
@@ -120,6 +122,7 @@ export default function Home() {
       const reader = response.body.getReader()
       const decoder = new TextDecoder()
       let buffer = ''
+      let sawDone = false
       while (true) {
         const { value: chunk, done } = await reader.read()
         if (done || id !== sequence.current) break
@@ -130,12 +133,21 @@ export default function Home() {
           if (!row) continue
           const event = JSON.parse(row) as Event
           if (event.type === 'error') throw new Error(event.message)
+          if (event.type === 'done') { sawDone = true; continue }
           if (event.type === 'status') setStatus(event.message)
           if (event.type === 'skills') { setSkills(event.skills); setSelected(event.skills[0]) }
           if (event.type === 'file') record(event.skill, event)
           if (event.type === 'unavailable') setErrors(previous => ({ ...previous, [event.skill]: event.message }))
           if (event.type === 'report') setReports(previous => ({ ...previous, [event.skill]: event.report }))
         }
+      }
+      if (buffer.trim() && id === sequence.current) {
+        const event = JSON.parse(buffer) as Event
+        if (event.type === 'error') throw new Error(event.message)
+        if (event.type === 'done') sawDone = true
+      }
+      if (id === sequence.current && !sawDone) {
+        throw new Error('GitHub scan stream ended unexpectedly before finishing. Try again or drop the files here.')
       }
     } catch (reason) {
       if (id === sequence.current) setError(reason instanceof Error ? reason.message : 'Could not scan that GitHub link.')
@@ -148,8 +160,11 @@ export default function Home() {
     depth.current = 0
     setDrag(false)
     if (!event.dataTransfer.files.length && ![...event.dataTransfer.items].some(item => item.kind === 'file')) return
-    const picked = droppedFiles(event.dataTransfer)
-    void runLocal(async () => readPicked(await picked))
+    const droppedPromise = droppedFiles(event.dataTransfer)
+    void runLocal(async () => {
+      const { picked, dropped, reasons } = await droppedPromise
+      return readPicked(picked, dropped, reasons)
+    })
   }
   async function share(result: Report) {
     try {
@@ -165,12 +180,12 @@ export default function Home() {
     onDragEnter={event => { if (event.dataTransfer.types.includes('Files')) { event.preventDefault(); depth.current++; setDrag(true) } }}
     onDragLeave={() => { depth.current = Math.max(0, depth.current - 1); if (!depth.current) setDrag(false) }}
     onDrop={drop}>
-    <header className="masthead"><a className="brand" href="/" aria-label="SkillGuard home"><span aria-hidden="true" className="brand-mark">⌘</span>SkillGuard</a><span className="mast-note">Agent skill scanner</span></header>
+    <header className="masthead"><a className="brand" href="/" aria-label="SkillGuard home"><span aria-hidden="true" className="brand-mark">⌘</span>SkillGuard</a><span className="mast-note">Static skill scanner</span></header>
     <main id="content">
-      {shared && report && <ReportCard report={report} share={share} copy={copy} />}
+      {shared && report && <ReportCard report={report} imported share={share} copy={copy} />}
       <section className="hero" aria-labelledby="hero-title">
         <h1 id="hero-title">Scan an agent skill<span>.</span></h1>
-        <p className="intro">See what a third-party skill can touch before you install it.</p>
+        <p className="intro">Static pre-install check for third-party agent skills. Inspects files against deterministic rules and cites every match.</p>
         <div className="input-card">
           <label htmlFor="scan-input" className="input-label"><span aria-hidden="true">›_</span> Scan input</label>
           <textarea id="scan-input" ref={input} value={value} spellCheck={false}
@@ -204,14 +219,14 @@ export default function Home() {
             if (picked.length) void runLocal(() => readPicked(picked))
           }} />
         </div>
-        <div className="scan-meta"><span><i aria-hidden="true" /> Paste and file scans stay on this device</span><span>9 rules · 10 skills benchmarked</span></div>
+        <div className="scan-meta"><span><i aria-hidden="true" /> Paste and file scans stay on this device</span><span>11 deterministic rules · 0 code executed</span></div>
       </section>
       {(busy || log.length > 0 || error || skills.length > 0 || (!shared && report)) && <section className="results" aria-label="Scan results">
         {skills.length > 1 && <div className="skill-list" role="group" aria-label="Skills found">
           {skills.map(skill => <button key={skill} aria-pressed={selected === skill} onClick={() => { setSelected(skill); setCopy('') }}>{skill}</button>)}
         </div>}
         {(error || errors[selected]) && <div className="scan-error" role="alert"><p>{error || errors[selected]}</p><button onClick={() => filePicker.current?.click()}>Choose local files</button></div>}
-        {report && !shared && <ReportCard report={report} share={share} copy={copy} />}
+        {report && !shared && <ReportCard report={report} imported={false} share={share} copy={copy} />}
         {(busy || log.length > 0) && <details className="log" open={busy || !report}>
           <summary>Scan log {log.length > 0 && <span>{log.length} files</span>}</summary>
           <div className="log-lines" role="log" aria-label="Live scan">
@@ -226,23 +241,55 @@ export default function Home() {
         </details>}
       </section>}
     </main>
-    <footer><span>SkillGuard</span><span>Rule-based scan · Review findings before installing</span></footer>
+    <footer><span>SkillGuard</span><span>Static rule-based scan · Review findings before installing</span></footer>
     {drag && <div className="drop-overlay" aria-hidden="true"><strong>Drop to scan</strong><span>Files stay on this device</span></div>}
   </div>
 }
-function ReportCard({ report, share, copy }: { report: Report; share: (report: Report) => void; copy: string }) {
-  const descriptions = {
-    BENIGN: 'No rules fired in the scanned files.',
+
+const verdictLabels: Record<Verdict, string> = {
+  NO_FINDINGS: 'NO FINDINGS',
+  INCOMPLETE: 'INCOMPLETE',
+  CAUTION: 'CAUTION',
+  AVOID: 'AVOID',
+}
+
+function ReportCard({ report, imported, share, copy }: { report: Report; imported: boolean; share: (report: Report) => void; copy: string }) {
+  const skipped = report.completeness.skippedFiles
+  const descriptions: Record<Verdict, string> = {
+    NO_FINDINGS: `No rules fired in the ${report.files} scanned files. This is a static check, not a guarantee of safety—review permissions and run untrusted skills in a sandbox.`,
+    INCOMPLETE: `${skipped > 0 ? skipped : 'Some'} files were skipped due to scan limits or unsupported formats. Unscanned files were not checked.`,
     CAUTION: 'Review the warnings before installing.',
     AVOID: 'Resolve the flagged behavior before installing.',
   }
+  const clearanceClass = imported
+    ? 'clearance clearance-imported'
+    : `clearance verdict-${report.verdict.toLowerCase()}`
+
   return <div className="report">
-    <div className={`clearance verdict-${report.verdict.toLowerCase()}`}>
-      <div className="report-label">Scan verdict</div>
-      <div className="verdict-line"><h2>{report.verdict}</h2><span>{report.files} scanned · {report.findings.length} findings</span></div>
+    {imported && (
+      <div className="imported-banner" role="alert">
+        <strong>Imported report link — unverified.</strong>
+        Generated elsewhere and not re-checked by this browser. Re-scan the source to verify.
+      </div>
+    )}
+    <div className={clearanceClass}>
+      <div className="report-label">{imported ? 'Imported scan verdict (unverified)' : 'Scan verdict'}</div>
+      <div className="verdict-line">
+        <h2>{verdictLabels[report.verdict]}</h2>
+        <span>{report.files} scanned{skipped > 0 ? ` · ${skipped} skipped` : ''} · {report.findings.length} findings</span>
+      </div>
       <p>{descriptions[report.verdict]}</p>
-      <div className="hash">SHA-256 <code>{report.hash}</code></div>
-      <div className="share-row"><button onClick={() => share(report)}>Copy report link <span aria-hidden="true">↗</span></button><span>Shared links include matched excerpts.</span></div>
+      {report.completeness.status === 'partial' && report.verdict !== 'INCOMPLETE' && (
+        <div className="partial-warning" role="status">
+          Incomplete scan: {skipped > 0 ? `${skipped} files were skipped` : 'some files were omitted'} due to scan limits or unsupported formats. Unscanned files were not checked.
+        </div>
+      )}
+      <div className="hash">
+        SHA-256 <code>{report.hash}</code>
+        {report.provenance?.commitSha && <> · commit <code>{report.provenance.commitSha.slice(0, 7)}</code></>}
+        {imported && <span className="hash-note">Identifies scanned inputs only; does not cryptographically sign this report.</span>}
+      </div>
+      <div className="share-row"><button onClick={() => share(report)}>Copy report link <span aria-hidden="true">↗</span></button><span>Shared links carry unverified excerpts (secret tokens redacted).</span></div>
       <span className="copy-status" role="status">{copy}</span>
       {copy.startsWith('Copy the') && <input readOnly aria-label="Report link" value={reportLink(report)} onFocus={event => event.target.select()} />}
     </div>
